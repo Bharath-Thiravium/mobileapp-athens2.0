@@ -16,4 +16,8 @@ abstract final class ApiConstants {
   static const ptwTemplates = '/api/ptw/master-templates/tenant-active/';
   static const ptwPermits = '/api/ptw/permits/';
   static const ptwPermitTypes = '/api/ptw/permit-types/';
+  static const inductionAssigned = '/api/training/induction/assigned/';
+  static const inductionAttend = '/api/training/induction/attend/';
+  static const inductionPrograms = '/api/training/induction/programs/';
+  static const userProfileSubmit = '/api/user/profile/submit';
 }
