@@ -16,8 +16,11 @@ abstract final class ApiConstants {
   static const ptwTemplates = '/api/ptw/master-templates/tenant-active/';
   static const ptwPermits = '/api/ptw/permits/';
   static const ptwPermitTypes = '/api/ptw/permit-types/';
-  static const inductionAssigned = '/api/training/induction/assigned/';
-  static const inductionAttend = '/api/training/induction/attend/';
+  /// GET the induction training assigned to the current user.
+  /// Web app uses: /api/training/trainings/?training_type=induction_training&assigned_to_me=true
+  static const inductionAssigned = '/api/training/trainings/';
+  // Attend: POST /api/training/trainings/{id}/attend/
+  static const inductionProgramAttend = '/api/training/trainings/';
   static const inductionPrograms = '/api/training/induction/programs/';
   static const userProfileSubmit = '/api/user/profile/submit';
 }

@@ -44,9 +44,20 @@ class _AthensAppState extends State<AthensApp> {
               user.userStatus == 'pending_approval';
           if (needsOnboarding) return const OnboardingScreen();
           // Step 3: approved but induction not done → induction gate
-          final needsInduction = user.trainingStatus == 'not_started' ||
+          // Same routing rule as the web induction-pending page: once an
+          // employee is approved, dashboard access remains locked until the
+          // induction is explicitly completed. The API may omit
+          // `training_status`, so an approved account is still pending unless
+          // it says `completed`.
+          final needsInduction =
+              (user.approvalStatus == 'approved' &&
+                  user.trainingStatus != 'completed') ||
+              user.userStatus == 'approved_pending_induction' ||
+              user.trainingStatus == 'not_started' ||
               user.trainingStatus == 'pending' ||
-              user.accessLevel == 'restricted';
+              user.accessLevel == 'restricted' ||
+              user.accessLevel == 'training_pending' ||
+              user.accessLevel == 'pending_password_change';
           if (needsInduction) return const InductionGateScreen();
         }
         if (auth.project == null) return const ProjectSelectionScreen();

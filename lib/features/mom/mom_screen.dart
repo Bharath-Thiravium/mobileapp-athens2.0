@@ -433,11 +433,19 @@ class _MomForm extends StatefulWidget {
 class _MomFormState extends State<_MomForm> {
   final _key = GlobalKey<FormState>();
   late final Map<String, TextEditingController> _c;
-  List<String> departments = [];
+  List<Map<String, dynamic>> _allEmployees = [];
   List<Map<String, dynamic>> participantChoices = [];
   final Set<int> selectedParticipantIds = {};
   String? selectedDepartment;
   bool saving = false;
+  bool loadingParticipants = false;
+
+  List<String> get departments => _allEmployees
+      .map((e) => '${e['department'] ?? ''}')
+      .where((d) => d.isNotEmpty)
+      .toSet()
+      .toList()
+    ..sort();
 
   @override
   void initState() {
@@ -448,30 +456,66 @@ class _MomFormState extends State<_MomForm> {
       'agenda': TextEditingController(),
       'meetingDateTime': TextEditingController(),
     };
-    _loadDepartments();
+    _loadAllEmployees();
   }
 
-  Future<void> _loadDepartments() async {
+  Future<void> _loadAllEmployees() async {
+    setState(() => loadingParticipants = true);
     try {
-      final depts = await widget.service.getDepartments();
-      setState(() => departments = depts);
-    } catch (_) {}
-  }
-
-  Future<void> _loadParticipants(String? department) async {
-    if (department == null || department.isEmpty) {
-      setState(() {
-        participantChoices = [];
-        selectedParticipantIds.clear();
+      final api = widget.service.api;
+      final raw = await api.get('/api/v1/employees/', query: {
+        'company_type': 'client',
+        'status': 'active',
       });
-      return;
-    }
-    try {
-      final users = await widget.service.getUsersByDepartment(department);
-      if (mounted) setState(() => participantChoices = users);
+      final list = raw is List
+          ? raw
+          : raw is Map && raw['results'] is List
+              ? raw['results'] as List
+              : raw is Map && raw['data'] is List
+                  ? raw['data'] as List
+                  : <dynamic>[];
+      final employees = list.whereType<Map>().map((e) {
+        final dept = e['department'];
+        return <String, dynamic>{
+          'id': e['id'],
+          'name': ('${e['name'] ?? e['full_name'] ?? ''}').trim(),
+          'employee_code': '${e['employee_code'] ?? e['id'] ?? ''}',
+          'department': dept is Map ? '${dept['name'] ?? ''}' : '${dept ?? ''}',
+        };
+      }).toList();
+      if (mounted) setState(() {
+        _allEmployees = employees;
+        participantChoices = employees;
+      });
     } catch (_) {
-      if (mounted) setState(() => participantChoices = []);
+      // fallback: try workforce endpoint
+      try {
+        final api = widget.service.api;
+        final raw = await api.get('/api/workforce/employees/participants/');
+        final list = raw is List ? raw : (raw is Map ? raw['results'] ?? raw['data'] ?? [] : []);
+        final employees = (list as List).whereType<Map>().map((e) => <String, dynamic>{
+          'id': e['id'],
+          'name': ('${e['full_name'] ?? e['name'] ?? ''}').trim(),
+          'employee_code': '${e['employee_code'] ?? e['id'] ?? ''}',
+          'department': '${e['department_name'] ?? e['department'] ?? ''}',
+        }).toList();
+        if (mounted) setState(() {
+          _allEmployees = employees;
+          participantChoices = employees;
+        });
+      } catch (_) {}
+    } finally {
+      if (mounted) setState(() => loadingParticipants = false);
     }
+  }
+
+  void _filterByDepartment(String? department) {
+    setState(() {
+      selectedDepartment = department;
+      participantChoices = department == null || department.isEmpty
+          ? _allEmployees
+          : _allEmployees.where((e) => '${e['department']}' == department).toList();
+    });
   }
 
   Future<void> _pickMeetingDateTime() async {
@@ -579,35 +623,54 @@ class _MomFormState extends State<_MomForm> {
           const Text('Select Departments for Participants', style: TextStyle(fontSize: 11, color: Color(0xFF334155))),
           const SizedBox(height: 4),
           DropdownButtonFormField<String>(
-              initialValue: selectedDepartment,
+              value: selectedDepartment,
               isExpanded: true,
               decoration: const InputDecoration(isDense: true, hintText: 'Filter by department (optional)', border: OutlineInputBorder()),
-              items: departments.map((d) => DropdownMenuItem(value: d, child: Text(d))).toList(),
-              onChanged: (v) {
-                setState(() => selectedDepartment = v);
-                _loadParticipants(v);
-              }),
+              items: [
+                const DropdownMenuItem(value: null, child: Text('All Departments')),
+                ...departments.map((d) => DropdownMenuItem(value: d, child: Text(d))),
+              ],
+              onChanged: (v) => _filterByDepartment(v)),
           const SizedBox(height: 12),
           const Text('Participants', style: TextStyle(fontSize: 11, color: Color(0xFF334155))),
           const SizedBox(height: 4),
-          DropdownButtonFormField<int>(
-              initialValue: null,
-              isExpanded: true,
-              decoration: const InputDecoration(isDense: true, hintText: 'Search by name or employee code', border: OutlineInputBorder()),
-              items: participantChoices.map((user) {
-                final id = (user['id'] as num?)?.toInt() ?? 0;
-                final name = '${user['full_name'] ?? user['name'] ?? user['username'] ?? 'User'}';
-                return DropdownMenuItem(value: id, child: Text(name, overflow: TextOverflow.ellipsis));
-              }).toList(),
-              onChanged: (id) {
-                if (id != null) setState(() => selectedParticipantIds.add(id));
-              }),
+          if (loadingParticipants)
+            const Padding(
+                padding: EdgeInsets.symmetric(vertical: 12),
+                child: Row(children: [
+                  SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)),
+                  SizedBox(width: 10),
+                  Text('Loading employees...', style: TextStyle(fontSize: 12, color: Color(0xFF64748B))),
+                ]))
+          else if (participantChoices.isEmpty)
+            const Padding(
+                padding: EdgeInsets.symmetric(vertical: 8),
+                child: Text('No employees found.', style: TextStyle(fontSize: 12, color: Color(0xFF94A3B8))))
+          else
+            DropdownButtonFormField<int>(
+                value: null,
+                isExpanded: true,
+                decoration: const InputDecoration(isDense: true, hintText: 'Search by name or employee code', border: OutlineInputBorder()),
+                items: participantChoices.map((user) {
+                  final id = (user['id'] as num?)?.toInt() ?? 0;
+                  final name = '${user['name']}';
+                  final code = '${user['employee_code']}';
+                  return DropdownMenuItem(value: id, child: Text('$name ($code)', overflow: TextOverflow.ellipsis));
+                }).toList(),
+                onChanged: (id) {
+                  if (id != null) setState(() => selectedParticipantIds.add(id));
+                }),
           if (selectedParticipantIds.isNotEmpty)
             Padding(
                 padding: const EdgeInsets.only(top: 6),
-                child: Wrap(spacing: 4, children: selectedParticipantIds
-                    .map((id) => InputChip(label: Text('Participant $id'), onDeleted: () => setState(() => selectedParticipantIds.remove(id))))
-                    .toList())),
+                child: Wrap(spacing: 4, runSpacing: 4, children: selectedParticipantIds.map((id) {
+                  final emp = _allEmployees.firstWhere(
+                      (e) => (e['id'] as num?)?.toInt() == id,
+                      orElse: () => {'name': 'ID $id'});
+                  return InputChip(
+                      label: Text('${emp['name']}', style: const TextStyle(fontSize: 11)),
+                      onDeleted: () => setState(() => selectedParticipantIds.remove(id)));
+                }).toList())),
           const Padding(
               padding: EdgeInsets.only(top: 6),
               child: Text('Optional: Filter participants by department.', style: TextStyle(fontSize: 9, color: Color(0xFF94A3B8)))),

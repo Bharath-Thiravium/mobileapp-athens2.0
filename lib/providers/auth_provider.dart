@@ -21,6 +21,7 @@ class AuthProvider extends ChangeNotifier {
   late final ProjectService projectsService;
   late final ModuleService moduleService;
   SessionStatus status = SessionStatus.loading;
+  bool initialized = false;
   AppUser? user;
   Project? project;
   List<Project> projects = const [];
@@ -34,7 +35,8 @@ class AuthProvider extends ChangeNotifier {
   Future<void> initialize() async {
     user = await auth.restore();
     status = user == null ? SessionStatus.signedOut : SessionStatus.signedIn;
-    if (user != null) await _loadProjects();
+    if (user != null && !_needsOnboarding(user!)) await _loadProjects();
+    initialized = true;
     notifyListeners();
   }
 
@@ -45,7 +47,8 @@ class AuthProvider extends ChangeNotifier {
     try {
       user = await auth.login(credential, password);
       status = SessionStatus.signedIn;
-      await _loadProjects();
+      initialized = true;
+      if (!_needsOnboarding(user!)) await _loadProjects();
       return true;
     } on ApiException catch (e) {
       error = e.message;
@@ -57,6 +60,21 @@ class AuthProvider extends ChangeNotifier {
       busy = false;
       notifyListeners();
     }
+  }
+
+  bool _needsOnboarding(AppUser u) {
+    if (u.role != UserRole.projectUser) return false;
+    if (!u.profileCompleted) return true;
+    if (u.approvalStatus == 'waiting_admin_approval' ||
+        u.workflowApprovalStatus == 'waiting_admin_approval' ||
+        u.userStatus == 'pending_approval') return true;
+    // Approved but induction not yet completed → still locked out of projects
+    if (u.approvalStatus == 'approved' && u.trainingStatus != 'completed') return true;
+    if (u.trainingStatus == 'not_started' ||
+        u.trainingStatus == 'pending' ||
+        u.accessLevel == 'restricted' ||
+        u.accessLevel == 'training_pending') return true;
+    return false;
   }
 
   Future<void> _loadProjects() async {
@@ -124,8 +142,41 @@ class AuthProvider extends ChangeNotifier {
     final refreshed = await auth.restore();
     if (refreshed != null) {
       user = refreshed;
+      if (!_needsOnboarding(refreshed)) await _loadProjects();
       notifyListeners();
     }
+  }
+
+  /// Called after verify-qr succeeds — patches user fields from the API
+  /// response directly so navigation updates immediately without waiting
+  /// for /me/ to reflect the change.
+  void markInductionComplete() {
+    final u = user;
+    if (u == null) return;
+    user = AppUser(
+      id: u.id,
+      name: u.name,
+      email: u.email,
+      role: u.role,
+      companyId: u.companyId,
+      projectId: u.projectId,
+      companyName: u.companyName,
+      adminType: u.adminType,
+      companyType: u.companyType,
+      designation: u.designation,
+      employeeId: u.employeeId,
+      department: u.department,
+      modulesUnlocked: true,
+      profileCompleted: u.profileCompleted,
+      approvalStatus: 'approved',
+      workflowApprovalStatus: u.workflowApprovalStatus,
+      trainingStatus: 'completed',
+      accessLevel: 'active',
+      userStatus: 'active',
+    );
+    notifyListeners();
+    // Also kick off project load in background
+    _loadProjects().then((_) => notifyListeners());
   }
 
   Future<void> logout() async {

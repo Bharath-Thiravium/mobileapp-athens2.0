@@ -535,7 +535,7 @@ class AthensLogo extends StatelessWidget {
       );
 }
 
-class Sidebar extends StatelessWidget {
+class Sidebar extends StatefulWidget {
   const Sidebar(
       {super.key,
       required this.auth,
@@ -544,6 +544,20 @@ class Sidebar extends StatelessWidget {
   final AuthProvider auth;
   final ValueChanged<AppModule?> select;
   final String? selectedCode;
+
+  @override
+  State<Sidebar> createState() => _SidebarState();
+}
+
+class _SidebarState extends State<Sidebar> {
+  final ScrollController _navigationScrollController = ScrollController();
+
+  @override
+  void dispose() {
+    _navigationScrollController.dispose();
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
     const coreItems = [
@@ -586,9 +600,22 @@ class Sidebar extends StatelessWidget {
           Icons.business_outlined,
           AppModule(code: 'company_profile', name: 'Company Profile')),
     ];
-    // Keep the explicitly approved mobile navigation set stable. Other
-    // web-only modules returned by the backend remain hidden here.
-    const items = coreItems;
+    // Preserve the complete familiar navigation and append any modules the
+    // web API has enabled for this project without creating duplicates.
+    final knownCodes = coreItems
+        .map((item) => item.module?.code)
+        .whereType<String>()
+        .toSet();
+    // ergon_* and workforce_* sub-modules are rendered inside their parent
+    // screens — exclude them from the top-level sidebar entirely.
+    const subModulePrefixes = ['ergon_', 'workforce_'];
+    final items = [
+      ...coreItems,
+      ...widget.auth.modules
+          .where((m) => !knownCodes.contains(m.code))
+          .where((m) => !subModulePrefixes.any((p) => m.code.startsWith(p)))
+          .map((m) => NavItem(m.name, description(m.code), icon(m.code), m)),
+    ];
     return Container(
         margin: const EdgeInsets.all(8),
         decoration: BoxDecoration(
@@ -615,19 +642,23 @@ class Sidebar extends StatelessWidget {
                     ])),
               ])),
           Expanded(
-              child: ListView.builder(
+              child: Scrollbar(
+                  controller: _navigationScrollController,
+                  thumbVisibility: true,
+                  child: ListView.builder(
+                  controller: _navigationScrollController,
                   padding: const EdgeInsets.symmetric(horizontal: 8),
                   itemCount: items.length,
                   itemBuilder: (_, i) {
                     final item = items[i];
                     final active = item.module?.code.toLowerCase() ==
-                            selectedCode?.toLowerCase() ||
-                        (item.module == null && selectedCode == null);
+                            widget.selectedCode?.toLowerCase() ||
+                        (item.module == null && widget.selectedCode == null);
                     return Padding(
                         padding: const EdgeInsets.only(bottom: 4),
                         child: InkWell(
                           borderRadius: BorderRadius.circular(9),
-                          onTap: () => select(item.module),
+                          onTap: () => widget.select(item.module),
                           child: Container(
                               padding: const EdgeInsets.symmetric(
                                   horizontal: 9, vertical: 9),
@@ -675,7 +706,7 @@ class Sidebar extends StatelessWidget {
                                     ])),
                               ])),
                         ));
-                  })),
+                  }))),
         ]));
   }
 }
@@ -960,13 +991,15 @@ class Panel extends StatelessWidget {
   const Panel({super.key, required this.child});
   final Widget child;
   @override
-  Widget build(BuildContext context) => Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-          color: Colors.white,
-          border: Border.all(color: border),
-          borderRadius: BorderRadius.circular(10)),
-      child: child);
+  Widget build(BuildContext context) => Material(
+      color: Colors.white,
+      borderRadius: BorderRadius.circular(10),
+      child: Container(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+              border: Border.all(color: border),
+              borderRadius: BorderRadius.circular(10)),
+          child: child));
 }
 
 class ModuleView extends StatelessWidget {

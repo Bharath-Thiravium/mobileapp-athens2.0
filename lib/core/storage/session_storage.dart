@@ -22,8 +22,14 @@ class SessionStorage {
     await _storage.write(key: _refresh, value: refresh);
   }
 
-  Future<String?> get accessToken async =>
-      _cachedAccess ??= await _storage.read(key: _access);
+  Future<String?> get accessToken async {
+    if (_cachedAccess != null) return _cachedAccess;
+    _cachedAccess = await _storage.read(key: _access);
+    // On web, flutter_secure_storage uses localStorage — prime the cache now
+    // so subsequent synchronous-style reads never return null mid-session.
+    _cachedRefresh ??= await _storage.read(key: _refresh);
+    return _cachedAccess;
+  }
   Future<String?> get refreshToken async =>
       _cachedRefresh ??= await _storage.read(key: _refresh);
   Future<void> saveUser(AppUser user) =>

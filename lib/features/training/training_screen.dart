@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:qr_flutter/qr_flutter.dart';
+import '../../core/models/domain_models.dart';
 import '../../core/network/api_client.dart';
 import '../../providers/auth_provider.dart';
 import '../../services/training_service.dart';
@@ -59,16 +60,16 @@ class _TrainingScreenState extends State<TrainingScreen> {
 
   Future<void> _load() async {
     setState(() => loading = true);
+    final isAdmin = context.read<AuthProvider>().user?.role == UserRole.projectAdmin;
     try {
-      final r = await Future.wait([
-        _svc.trainings(),
-        _svc.projectUsers(),
-        _svc.employeeParticipants(),
-      ]);
-      rows = r[0];
-      // Workforce is the source of truth for employee participation. The
-      // training endpoint is retained only as a fallback for older tenants.
-      users = r[2].isNotEmpty ? r[2] : r[1];
+      rows = await _svc.trainings();
+      if (isAdmin) {
+        final results = await Future.wait([
+          _svc.employeeParticipants().catchError((_) => <Map<String, dynamic>>[]),
+          _svc.projectUsers().catchError((_) => <Map<String, dynamic>>[]),
+        ]);
+        users = results[0].isNotEmpty ? results[0] : results[1];
+      }
     } on ApiException catch (e) {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.message)));
     } finally {
@@ -1362,6 +1363,5 @@ class _Metric extends StatelessWidget {
 }
 
 BoxDecoration _box() => BoxDecoration(
-    color: Colors.white,
     border: Border.all(color: const Color(0xFFE2E8F0)),
     borderRadius: BorderRadius.circular(7));

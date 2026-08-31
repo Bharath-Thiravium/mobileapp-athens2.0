@@ -1,6 +1,11 @@
+import 'dart:async';
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
-import 'package:qr_flutter/qr_flutter.dart';
+
+import 'qr_launcher_stub.dart'
+    if (dart.library.html) 'qr_launcher_web.dart';
 
 import '../../core/constants/api_constants.dart';
 import '../../core/network/api_client.dart';
@@ -15,32 +20,63 @@ class InductionGateScreen extends StatefulWidget {
 class _InductionGateScreenState extends State<InductionGateScreen> {
   Map<String, dynamic>? _induction;
   bool _loading = true;
+  bool _backgroundRefresh = false;
   String? _error;
   bool _attending = false;
-  final _tokenCtrl = TextEditingController();
+  Timer? _refreshTimer;
 
   @override
   void initState() {
     super.initState();
-    _load();
+    // Wait until AuthProvider has finished restore() so the token is cached
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final auth = context.read<AuthProvider>();
+      if (auth.initialized) {
+        _load();
+      } else {
+        // Poll until initialized (only needed on hard page reload)
+        _waitAndLoad();
+      }
+    });
+    _refreshTimer = Timer.periodic(const Duration(seconds: 30), (_) {
+      _backgroundRefresh = true;
+      _load();
+    });
+  }
+
+  Future<void> _waitAndLoad() async {
+    final auth = context.read<AuthProvider>();
+    while (mounted && !auth.initialized) {
+      await Future.delayed(const Duration(milliseconds: 100));
+    }
+    if (mounted) _load();
   }
 
   @override
   void dispose() {
-    _tokenCtrl.dispose();
+    _refreshTimer?.cancel();
     super.dispose();
   }
 
   Future<void> _load() async {
-    setState(() { _loading = true; _error = null; });
+    if (!mounted) return;
+    if (!_backgroundRefresh) setState(() { _loading = true; _error = null; });
+    _backgroundRefresh = false;
     try {
-      final api = context.read<AuthProvider>().api;
-      final data = await api.get(ApiConstants.inductionAssigned);
-      if (mounted) {
-        setState(() {
-          _induction = data is Map ? Map<String, dynamic>.from(data) : null;
-        });
+      final data = await context.read<AuthProvider>().api.get(
+        ApiConstants.inductionAssigned,
+        query: {'training_type': 'induction_training', 'assigned_to_me': 'true'},
+      );
+      // Response is a list — take the first induction_training record
+      List<dynamic> list = [];
+      if (data is List) {
+        list = data;
+      } else if (data is Map) {
+        if (data['results'] is List) list = data['results'] as List;
+        else if (data['data'] is List) list = data['data'] as List;
       }
+      final first = list.whereType<Map>().firstOrNull;
+      if (mounted) setState(() => _induction = first != null ? Map<String, dynamic>.from(first) : null);
     } on ApiException catch (e) {
       if (mounted) setState(() => _error = e.message);
     } finally {
@@ -48,23 +84,58 @@ class _InductionGateScreenState extends State<InductionGateScreen> {
     }
   }
 
-  Future<void> _attend() async {
-    final token = _tokenCtrl.text.trim();
-    if (token.isEmpty) {
-      _snack('Enter the session token to mark attendance.');
-      return;
-    }
+  Future<void> _attendWithQr(String qrRaw) async {
+    if (qrRaw.trim().isEmpty) return;
     setState(() => _attending = true);
     try {
       final api = context.read<AuthProvider>().api;
-      await api.post(ApiConstants.inductionAttend, body: {'token': token});
-      await context.read<AuthProvider>().reloadUser();
-      if (mounted) _snack('Induction completed! Welcome aboard.');
+
+      // Extract training_id from the QR payload JSON
+      // QR encodes: {"training_id": 28, "session_token": "...", ...}
+      dynamic trainingId;
+      try {
+        final decoded = jsonDecode(qrRaw.trim());
+        if (decoded is Map) trainingId = decoded['training_id'];
+      } catch (_) {}
+      // Fall back to the loaded induction id
+      trainingId ??= _induction?['id'];
+
+      if (trainingId == null) {
+        _snack('Training session not found. Please refresh.');
+        return;
+      }
+      final resp = await api.post(
+        '/api/training/trainings/$trainingId/verify-qr/',
+        body: {
+          'qr_payload': qrRaw.trim(),
+          'scanned_at': DateTime.now().toUtc().toIso8601String(),
+          'device_info': {'platform': 'Flutter'},
+        },
+      );
+      final success = resp is Map &&
+          (resp['success'] == true ||
+           resp['attendance_marked'] == true ||
+           resp['induction_completed'] == true ||
+           resp['training_completed'] == true);
+      if (success) {
+        if (mounted) context.read<AuthProvider>().markInductionComplete();
+      } else {
+        _snack(resp is Map ? '${resp['message'] ?? 'Verification failed'}' : 'Verification failed');
+      }
     } on ApiException catch (e) {
       if (mounted) _snack(e.message);
     } finally {
       if (mounted) setState(() => _attending = false);
     }
+  }
+
+  void _onScanTap() {
+    startQrScanner(
+      context,
+      (data) => _attendWithQr(data),
+      (err) => _snack(err),
+      () {},
+    );
   }
 
   void _snack(String msg) {
@@ -79,497 +150,344 @@ class _InductionGateScreenState extends State<InductionGateScreen> {
     final company = auth.company;
 
     return Scaffold(
-      backgroundColor: const Color(0xFFF8FAFC),
+      backgroundColor: const Color(0xFFF1F5F9),
       appBar: AppBar(
         backgroundColor: Colors.white,
         elevation: 0,
+        titleSpacing: 16,
         title: Row(children: [
-          if (company?.logoUrl != null)
-            Padding(
-              padding: const EdgeInsets.only(right: 10),
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(6),
-                child: Image.network(company!.logoUrl!, height: 30, width: 30,
-                    fit: BoxFit.cover,
-                    errorBuilder: (_, __, ___) => const Icon(Icons.business, size: 24)),
-              ),
+          Container(
+            width: 32, height: 32,
+            margin: const EdgeInsets.only(right: 10),
+            decoration: BoxDecoration(
+              color: const Color(0xFFFFF7ED),
+              borderRadius: BorderRadius.circular(6),
             ),
-          Text(company?.name ?? 'Athens Enterprise',
-              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: Color(0xFF111827))),
+            child: const Icon(Icons.account_balance_outlined, size: 18, color: Color(0xFFE5B86A)),
+          ),
+          const Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('ATHENS 2.0',
+                  style: TextStyle(fontSize: 9, color: Color(0xFF2563EB), fontWeight: FontWeight.w700, height: 1)),
+              Text('Induction Training Portal',
+                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: Color(0xFF111827), height: 1.3)),
+            ],
+          ),
         ]),
         actions: [
+          // User info chip (wide screens)
+          if (MediaQuery.sizeOf(context).width >= 600)
+            Container(
+              margin: const EdgeInsets.symmetric(vertical: 10),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              decoration: BoxDecoration(
+                color: const Color(0xFFF8FAFC),
+                border: Border.all(color: const Color(0xFFDCE3ED)),
+                borderRadius: BorderRadius.circular(6),
+              ),
+              child: Row(mainAxisSize: MainAxisSize.min, children: [
+                Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text('${user.name}',
+                      style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w700, height: 1.2)),
+                  Text('ID: ${user.employeeId ?? '—'}',
+                      style: const TextStyle(fontSize: 9, color: Color(0xFF64748B), height: 1.2)),
+                ]),
+                const SizedBox(width: 8),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFDCFCE7),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: const Text('Approved',
+                      style: TextStyle(fontSize: 9, color: Color(0xFF15803D), fontWeight: FontWeight.w700, height: 1)),
+                ),
+              ]),
+            ),
           IconButton(
-            onPressed: () => auth.logout(),
-            icon: const Icon(Icons.logout_outlined, color: Color(0xFF64748B)),
-            tooltip: 'Logout',
+            onPressed: _loading ? null : _load,
+            icon: _loading
+                ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                : const Icon(Icons.refresh, color: Color(0xFF475569)),
+            tooltip: 'Refresh',
+          ),
+          Padding(
+            padding: const EdgeInsets.only(right: 12),
+            child: FilledButton.icon(
+              onPressed: () => auth.logout(),
+              icon: const Icon(Icons.logout, size: 14),
+              label: const Text('Logout'),
+              style: FilledButton.styleFrom(
+                backgroundColor: const Color(0xFFDC2626),
+                foregroundColor: Colors.white,
+                visualDensity: VisualDensity.compact,
+              ),
+            ),
           ),
         ],
+        bottom: const PreferredSize(
+          preferredSize: Size.fromHeight(1),
+          child: Divider(height: 1, color: Color(0xFFE2E8F0)),
+        ),
       ),
       body: _loading
           ? const Center(child: CircularProgressIndicator())
           : RefreshIndicator(
               onRefresh: _load,
-              child: ListView(padding: const EdgeInsets.all(20), children: [
-                _CompanyEmployeeCard(user: user, company: company),
-                const SizedBox(height: 16),
-                _OnboardingTimeline(user: user),
-                const SizedBox(height: 16),
-                _InductionCard(
-                  induction: _induction,
-                  error: _error,
-                  tokenCtrl: _tokenCtrl,
-                  attending: _attending,
-                  onAttend: _attend,
-                  onRefresh: _load,
-                ),
-                const SizedBox(height: 20),
-              ]),
-            ),
-    );
-  }
-}
+              child: Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 600),
+                  child: ListView(
+                    padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
+                    children: [
+                      // ── Page title card ─────────────────────────────
+                      _Card(child: Row(children: [
+                        Container(
+                          width: 44, height: 44,
+                          decoration: const BoxDecoration(
+                            color: Color(0xFFFF5A2C),
+                            shape: BoxShape.circle,
+                          ),
+                          child: const Icon(Icons.menu_book_outlined, color: Colors.white, size: 22),
+                        ),
+                        const SizedBox(width: 14),
+                        const Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                          Text('Induction Training',
+                              style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800, color: Color(0xFF111827))),
+                          SizedBox(height: 2),
+                          Text('Mark your attendance to unlock full platform access',
+                              style: TextStyle(fontSize: 11, color: Color(0xFF64748B))),
+                        ])),
+                      ])),
+                      const SizedBox(height: 16),
 
-// ── Company + Employee details card ───────────────────────────────────────
-class _CompanyEmployeeCard extends StatelessWidget {
-  const _CompanyEmployeeCard({required this.user, required this.company});
-  final dynamic user;
-  final dynamic company;
+                      if (_error != null)
+                        _Card(child: Column(children: [
+                          const Icon(Icons.error_outline, color: Color(0xFFDC2626), size: 40),
+                          const SizedBox(height: 10),
+                          Text(_error!, textAlign: TextAlign.center,
+                              style: const TextStyle(color: Color(0xFFDC2626), fontSize: 13)),
+                          const SizedBox(height: 12),
+                          OutlinedButton.icon(
+                            onPressed: _load,
+                            icon: const Icon(Icons.refresh, size: 14),
+                            label: const Text('Retry'),
+                          ),
+                        ]))
+                      else if (_induction == null)
+                        // ── No training assigned yet ─────────────────
+                        _Card(child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 20),
+                          child: Column(children: [
+                            const Icon(Icons.schedule_outlined, size: 48, color: Color(0xFF6B7280)),
+                            const SizedBox(height: 14),
+                            const Text('No Training Assigned Yet',
+                                style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: Color(0xFF111827))),
+                            const SizedBox(height: 8),
+                            const Text(
+                              'Your administrator will assign a session soon.\nThis page refreshes every 30 seconds.',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(fontSize: 12, color: Color(0xFF64748B), height: 1.5),
+                            ),
+                            const SizedBox(height: 16),
+                            OutlinedButton.icon(
+                              onPressed: _load,
+                              icon: const Icon(Icons.refresh, size: 14),
+                              label: const Text('Refresh Now'),
+                            ),
+                          ]),
+                        ))
+                      else
+                        // ── Training assigned ────────────────────────
+                        _AttendanceCard(
+                          induction: _induction!,
+                          attending: _attending,
+                          onScanTap: _onScanTap,
+                        ),
 
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.all(20),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: const Color(0xFFE2E8F0)),
-        boxShadow: const [BoxShadow(color: Color(0x08000000), blurRadius: 8, offset: Offset(0, 2))],
-      ),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        // Company row
-        Row(children: [
-          Container(
-            width: 52, height: 52,
-            decoration: BoxDecoration(
-              color: const Color(0xFFEFF6FF),
-              borderRadius: BorderRadius.circular(10),
-            ),
-            child: company?.logoUrl != null
-                ? ClipRRect(borderRadius: BorderRadius.circular(10),
-                    child: Image.network(company!.logoUrl!, fit: BoxFit.cover,
-                        errorBuilder: (_, __, ___) => const Icon(Icons.business, color: Color(0xFF2563EB), size: 28)))
-                : const Icon(Icons.business, color: Color(0xFF2563EB), size: 28),
-          ),
-          const SizedBox(width: 14),
-          Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(company?.name ?? '${user.companyName ?? 'Company'}',
-                style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: Color(0xFF111827))),
-            if (company?.address != null && (company!.address as String).isNotEmpty)
-              Text(company!.address as String,
-                  style: const TextStyle(fontSize: 11, color: Color(0xFF64748B))),
-          ])),
-          // Approval status badge
-          _ApprovalBadge(status: '${user.approvalStatus ?? user.workflowApprovalStatus ?? 'pending'}'),
-        ]),
-        const SizedBox(height: 16),
-        const Divider(height: 1, color: Color(0xFFF1F5F9)),
-        const SizedBox(height: 14),
-        Wrap(spacing: 20, runSpacing: 12, children: [
-          _detail(Icons.person_outline, 'Name', '${user.name}'),
-          _detail(Icons.email_outlined, 'Email', '${user.email}'),
-          if (user.designation != null)
-            _detail(Icons.work_outline, 'Designation', '${user.designation}'),
-          if (user.department != null)
-            _detail(Icons.domain_outlined, 'Department', '${user.department}'),
-          if (user.employeeId != null)
-            _detail(Icons.badge_outlined, 'Employee ID', '${user.employeeId}'),
-          if (company?.phone != null && (company!.phone as String).isNotEmpty)
-            _detail(Icons.phone_outlined, 'Company Phone', '${company!.phone}'),
-        ]),
-      ]),
-    );
-  }
+                      const SizedBox(height: 16),
 
-  Widget _detail(IconData icon, String label, String value) => Row(
-    mainAxisSize: MainAxisSize.min,
-    children: [
-      Icon(icon, size: 14, color: const Color(0xFF64748B)),
-      const SizedBox(width: 5),
-      Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Text(label, style: const TextStyle(fontSize: 9, color: Color(0xFF94A3B8))),
-        Text(value, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Color(0xFF1E293B))),
-      ]),
-    ],
-  );
-}
-
-class _ApprovalBadge extends StatelessWidget {
-  const _ApprovalBadge({required this.status});
-  final String status;
-
-  @override
-  Widget build(BuildContext context) {
-    final approved = status == 'approved';
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-      decoration: BoxDecoration(
-        color: approved ? const Color(0xFFDCFCE7) : const Color(0xFFFFFBEB),
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(
-          color: approved ? const Color(0xFF86EFAC) : const Color(0xFFFDE68A),
-        ),
-      ),
-      child: Row(mainAxisSize: MainAxisSize.min, children: [
-        Icon(
-          approved ? Icons.verified_outlined : Icons.hourglass_top_rounded,
-          size: 13,
-          color: approved ? const Color(0xFF16A34A) : const Color(0xFFF59E0B),
-        ),
-        const SizedBox(width: 5),
-        Text(
-          approved ? 'Approved' : 'Pending Approval',
-          style: TextStyle(
-            fontSize: 11,
-            fontWeight: FontWeight.w600,
-            color: approved ? const Color(0xFF16A34A) : const Color(0xFFF59E0B),
-          ),
-        ),
-      ]),
-    );
-  }
-}
-
-// ── Onboarding status timeline ─────────────────────────────────────────────
-class _OnboardingTimeline extends StatelessWidget {
-  const _OnboardingTimeline({required this.user});
-  final dynamic user;
-
-  @override
-  Widget build(BuildContext context) {
-    final approvalStatus = '${user.approvalStatus ?? user.workflowApprovalStatus ?? 'pending'}';
-    final trainingStatus = '${user.trainingStatus ?? 'not_started'}';
-    final approved = approvalStatus == 'approved';
-    final trained = trainingStatus == 'completed';
-
-    final steps = [
-      _StepData('Profile Submitted', 'Your profile has been submitted for review.',
-          true, false, Icons.assignment_turned_in_outlined),
-      _StepData('Admin Approval',
-          approved ? 'Your profile has been approved.' : 'Waiting for admin to approve your profile.',
-          approved, !approved, Icons.verified_user_outlined),
-      _StepData('Induction Training',
-          trained ? 'Induction completed.' : 'Attend the induction program to unlock access.',
-          trained, approved && !trained, Icons.school_outlined),
-      _StepData('Dashboard Access', 'Full access to the Athens platform.',
-          trained, false, Icons.dashboard_outlined),
-    ];
-
-    return Container(
-      padding: const EdgeInsets.all(20),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: const Color(0xFFE2E8F0)),
-        boxShadow: const [BoxShadow(color: Color(0x08000000), blurRadius: 8, offset: Offset(0, 2))],
-      ),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        const Text('Onboarding Status',
-            style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: Color(0xFF111827))),
-        const SizedBox(height: 16),
-        ...steps.asMap().entries.map((entry) {
-          final i = entry.key;
-          final step = entry.value;
-          final isLast = i == steps.length - 1;
-          return Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Column(children: [
-              Container(
-                width: 32, height: 32,
-                decoration: BoxDecoration(
-                  color: step.done
-                      ? const Color(0xFF2563EB)
-                      : step.active
-                          ? const Color(0xFFFFFBEB)
-                          : const Color(0xFFF1F5F9),
-                  shape: BoxShape.circle,
-                  border: Border.all(
-                    color: step.done
-                        ? const Color(0xFF2563EB)
-                        : step.active
-                            ? const Color(0xFFF59E0B)
-                            : const Color(0xFFCBD5E1),
-                    width: 2,
+                      // ── Need Help card ───────────────────────────────
+                      _Card(child: const Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                        Row(children: [
+                          Icon(Icons.help_outline, size: 15, color: Color(0xFF374151)),
+                          SizedBox(width: 6),
+                          Text('Need Help?',
+                              style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: Color(0xFF111827))),
+                        ]),
+                        SizedBox(height: 8),
+                        Text(
+                          'Contact your administrator if you have questions about your induction training.',
+                          style: TextStyle(fontSize: 12, color: Color(0xFF64748B), height: 1.5),
+                        ),
+                      ])),
+                      const SizedBox(height: 24),
+                    ],
                   ),
                 ),
-                child: Icon(step.icon, size: 15,
-                    color: step.done
-                        ? Colors.white
-                        : step.active
-                            ? const Color(0xFFF59E0B)
-                            : const Color(0xFF94A3B8)),
               ),
-              if (!isLast)
-                Container(width: 2, height: 36,
-                    color: step.done ? const Color(0xFF2563EB) : const Color(0xFFE2E8F0)),
-            ]),
-            const SizedBox(width: 14),
-            Expanded(child: Padding(
-              padding: EdgeInsets.only(bottom: isLast ? 0 : 20),
-              child: Row(children: [
-                Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  const SizedBox(height: 6),
-                  Text(step.title, style: TextStyle(
-                    fontSize: 13, fontWeight: FontWeight.w600,
-                    color: step.done
-                        ? const Color(0xFF111827)
-                        : step.active
-                            ? const Color(0xFFF59E0B)
-                            : const Color(0xFF64748B),
-                  )),
-                  const SizedBox(height: 2),
-                  Text(step.subtitle,
-                      style: const TextStyle(fontSize: 11, color: Color(0xFF94A3B8))),
-                ])),
-                if (step.active)
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFFFFBEB),
-                      borderRadius: BorderRadius.circular(20),
-                      border: Border.all(color: const Color(0xFFFDE68A)),
-                    ),
-                    child: const Text('In Progress',
-                        style: TextStyle(fontSize: 10, color: Color(0xFFF59E0B), fontWeight: FontWeight.w600)),
-                  ),
-              ]),
-            )),
-          ]);
-        }),
-      ]),
+            ),
     );
   }
 }
 
-class _StepData {
-  const _StepData(this.title, this.subtitle, this.done, this.active, this.icon);
-  final String title, subtitle;
-  final bool done, active;
-  final IconData icon;
-}
-
-// ── Induction program card ─────────────────────────────────────────────────
-class _InductionCard extends StatelessWidget {
-  const _InductionCard({
+// ── Attendance Required card ───────────────────────────────────────────────
+class _AttendanceCard extends StatelessWidget {
+  const _AttendanceCard({
     required this.induction,
-    required this.error,
-    required this.tokenCtrl,
     required this.attending,
-    required this.onAttend,
-    required this.onRefresh,
+    required this.onScanTap,
   });
-  final Map<String, dynamic>? induction;
-  final String? error;
-  final TextEditingController tokenCtrl;
+  final Map<String, dynamic> induction;
   final bool attending;
-  final VoidCallback onAttend;
-  final VoidCallback onRefresh;
+  final VoidCallback onScanTap;
 
   @override
   Widget build(BuildContext context) {
-    if (error != null) {
-      return Container(
-        padding: const EdgeInsets.all(20),
+    final qrPayload = '${induction['qr_payload'] ?? induction['session_token'] ?? ''}';
+    final hasQr = qrPayload.isNotEmpty;
+
+    return _Card(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      // Section header
+      const Row(children: [
+        Icon(Icons.lock_outline, size: 16, color: Color(0xFF374151)),
+        SizedBox(width: 8),
+        Text('Attendance Required to Unlock Platform',
+            style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: Color(0xFF111827))),
+      ]),
+      const SizedBox(height: 16),
+
+      // Details grid
+      Container(
         decoration: BoxDecoration(
-          color: Colors.white,
-          borderRadius: BorderRadius.circular(14),
+          color: const Color(0xFFF8FAFC),
+          borderRadius: BorderRadius.circular(10),
           border: Border.all(color: const Color(0xFFE2E8F0)),
         ),
         child: Column(children: [
-          const Icon(Icons.error_outline, color: Color(0xFFDC2626), size: 40),
-          const SizedBox(height: 10),
-          Text(error!, textAlign: TextAlign.center,
-              style: const TextStyle(color: Color(0xFFDC2626), fontSize: 13)),
-          const SizedBox(height: 12),
-          OutlinedButton.icon(onPressed: onRefresh,
-              icon: const Icon(Icons.refresh, size: 14), label: const Text('Retry')),
+          _detailRow('Training',
+              '${induction['title'] ?? induction['program_name'] ?? 'Safety'}',
+              trailing: _PendingChip()),
+          _divider(),
+          _detailRow('Date', '${induction['training_date'] ?? induction['date'] ?? '—'}'),
+          _divider(),
+          _detailRow('Trainer', '${induction['trainer'] ?? induction['conducted_by'] ?? '—'}'),
+          _divider(),
+          _detailRow('Location', '${induction['location'] ?? '—'}'),
+          _divider(),
+          _detailRow('Mode', '${induction['mode'] ?? induction['training_mode'] ?? 'Offline'}'),
         ]),
-      );
-    }
-
-    final title = '${induction?['title'] ?? 'Induction Training'}';
-    final trainer = '${induction?['trainer'] ?? induction?['conducted_by'] ?? '—'}';
-    final date = '${induction?['training_date'] ?? induction?['date'] ?? '—'}';
-    final location = '${induction?['location'] ?? '—'}';
-    final qrPayload = '${induction?['qr_payload'] ?? induction?['session_token'] ?? ''}';
-    final hasQr = qrPayload.isNotEmpty;
-
-    return Container(
-      padding: const EdgeInsets.all(20),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: const Color(0xFFE2E8F0)),
-        boxShadow: const [BoxShadow(color: Color(0x08000000), blurRadius: 8, offset: Offset(0, 2))],
       ),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        // Card header
-        Row(children: [
-          Container(
-            padding: const EdgeInsets.all(10),
-            decoration: BoxDecoration(
-              color: const Color(0xFFEFF6FF),
-              borderRadius: BorderRadius.circular(10),
-            ),
-            child: const Icon(Icons.school_outlined, color: Color(0xFF2563EB), size: 22),
-          ),
-          const SizedBox(width: 12),
-          Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            const Text('Induction Program',
-                style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: Color(0xFF111827))),
-            Text(
-              induction == null
-                  ? 'No induction assigned yet'
-                  : 'Scan QR or enter token to complete attendance',
-              style: const TextStyle(fontSize: 11, color: Color(0xFF64748B)),
-            ),
-          ])),
-          IconButton(
-            onPressed: onRefresh,
-            icon: const Icon(Icons.refresh, size: 18, color: Color(0xFF64748B)),
-            tooltip: 'Refresh',
-          ),
-        ]),
+      const SizedBox(height: 16),
 
-        if (induction != null) ...[
-          const SizedBox(height: 16),
-          const Divider(height: 1, color: Color(0xFFF1F5F9)),
-          const SizedBox(height: 14),
-          // Program details
-          Wrap(spacing: 20, runSpacing: 10, children: [
-            _info('Title', title),
-            _info('Trainer', trainer),
-            _info('Date', date),
-            _info('Location', location),
+      // QR active / inactive notice
+      if (hasQr)
+        Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: const Color(0xFFECFDF5),
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: const Color(0xFF6EE7B7)),
+          ),
+          child: const Row(children: [
+            Icon(Icons.qr_code_2, color: Color(0xFF059669), size: 20),
+            SizedBox(width: 10),
+            Expanded(child: Text(
+              'QR code is active. Tap "Scan QR Code" below to mark attendance instantly.',
+              style: TextStyle(fontSize: 12, color: Color(0xFF065F46), height: 1.4),
+            )),
           ]),
-          const SizedBox(height: 20),
-
-          // QR code section
-          if (hasQr) ...[
-            const Text('Training QR Code',
-                style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: Color(0xFF374151))),
-            const SizedBox(height: 12),
-            Center(
-              child: Container(
-                padding: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: const Color(0xFFE2E8F0)),
-                  boxShadow: const [BoxShadow(color: Color(0x0A000000), blurRadius: 12)],
-                ),
-                child: QrImageView(
-                  data: qrPayload,
-                  version: QrVersions.auto,
-                  size: 200,
-                  backgroundColor: Colors.white,
-                ),
-              ),
-            ),
-            const SizedBox(height: 8),
-            const Center(
-              child: Text(
-                'Show this QR to the trainer or enter the token below',
-                textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 11, color: Color(0xFF94A3B8)),
-              ),
-            ),
-          ] else ...[
-            Container(
-              padding: const EdgeInsets.all(16),
-              decoration: BoxDecoration(
-                color: const Color(0xFFFFFBEB),
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: const Color(0xFFFDE68A)),
-              ),
-              child: const Row(children: [
-                Icon(Icons.info_outline, color: Color(0xFFD97706), size: 18),
-                SizedBox(width: 10),
-                Expanded(child: Text(
-                  'QR code will be available once the trainer activates the session.',
-                  style: TextStyle(fontSize: 12, color: Color(0xFF92400E)),
-                )),
-              ]),
-            ),
-          ],
-
-          const SizedBox(height: 20),
-          // Token input
-          const Text('Enter Session Token',
-              style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: Color(0xFF374151))),
-          const SizedBox(height: 8),
-          Row(children: [
-            Expanded(
-              child: TextField(
-                controller: tokenCtrl,
-                decoration: InputDecoration(
-                  hintText: 'Paste or type the session token',
-                  hintStyle: const TextStyle(fontSize: 13, color: Color(0xFF94A3B8)),
-                  prefixIcon: const Icon(Icons.qr_code_scanner, size: 18, color: Color(0xFF64748B)),
-                  contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(8),
-                      borderSide: const BorderSide(color: Color(0xFFD1D5DB))),
-                  enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(8),
-                      borderSide: const BorderSide(color: Color(0xFFD1D5DB))),
-                  focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(8),
-                      borderSide: const BorderSide(color: Color(0xFF2563EB), width: 2)),
-                ),
-              ),
-            ),
-            const SizedBox(width: 10),
-            SizedBox(
-              height: 48,
-              child: FilledButton(
-                onPressed: attending ? null : onAttend,
-                style: FilledButton.styleFrom(backgroundColor: const Color(0xFF2563EB)),
-                child: attending
-                    ? const SizedBox(width: 18, height: 18,
-                        child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-                    : const Text('Attend'),
-              ),
-            ),
-          ]),
-        ] else ...[
-          // No induction assigned
-          const SizedBox(height: 20),
-          Container(
-            padding: const EdgeInsets.all(24),
-            decoration: BoxDecoration(
-              color: const Color(0xFFF8FAFC),
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: const Color(0xFFE2E8F0)),
-            ),
-            child: const Column(children: [
-              Icon(Icons.hourglass_top_rounded, size: 44, color: Color(0xFF94A3B8)),
-              SizedBox(height: 10),
-              Text('No Induction Assigned',
-                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: Color(0xFF374151))),
-              SizedBox(height: 6),
-              Text(
-                'Your admin will assign an induction training session. Check back soon.',
-                textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 12, color: Color(0xFF94A3B8)),
-              ),
-            ]),
+        )
+      else
+        Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: const Color(0xFFFFFBEB),
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: const Color(0xFFFDE68A)),
           ),
-        ],
-      ]),
-    );
+          child: const Row(children: [
+            Icon(Icons.info_outline, color: Color(0xFFD97706), size: 18),
+            SizedBox(width: 10),
+            Expanded(child: Text(
+              'QR code will be available once the trainer activates the session.',
+              style: TextStyle(fontSize: 12, color: Color(0xFF92400E), height: 1.4),
+            )),
+          ]),
+        ),
+
+      const SizedBox(height: 20),
+
+      // Scan / Enter token button
+      SizedBox(
+        width: double.infinity,
+        child: FilledButton.icon(
+          onPressed: attending ? null : onScanTap,
+          icon: attending
+              ? const SizedBox(width: 16, height: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+              : const Icon(Icons.qr_code_scanner, size: 18),
+          label: Text(attending ? 'Marking attendance…' : 'Scan QR & Mark Attendance'),
+          style: FilledButton.styleFrom(
+            backgroundColor: const Color(0xFF2563EB),
+            foregroundColor: Colors.white,
+            padding: const EdgeInsets.symmetric(vertical: 14),
+            textStyle: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+          ),
+        ),
+      ),
+    ]));
   }
 
-  Widget _info(String label, String value) => Column(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    children: [
-      Text(label, style: const TextStyle(fontSize: 10, color: Color(0xFF94A3B8))),
-      Text(value, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: Color(0xFF1E293B))),
-    ],
+  Widget _detailRow(String label, String value, {Widget? trailing}) => Padding(
+    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+    child: Row(children: [
+      SizedBox(
+        width: 72,
+        child: Text(label, style: const TextStyle(fontSize: 12, color: Color(0xFF64748B))),
+      ),
+      Expanded(
+        child: Text(value,
+            style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Color(0xFF111827))),
+      ),
+      if (trailing != null) trailing,
+    ]),
+  );
+
+  Widget _divider() => const Divider(height: 1, color: Color(0xFFE2E8F0), indent: 14, endIndent: 14);
+}
+
+class _PendingChip extends StatelessWidget {
+  @override
+  Widget build(BuildContext context) => Container(
+    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+    decoration: BoxDecoration(
+      color: const Color(0xFFFFFBEB),
+      borderRadius: BorderRadius.circular(20),
+      border: Border.all(color: const Color(0xFFFDE68A)),
+    ),
+    child: const Text('Pending',
+        style: TextStyle(fontSize: 10, fontWeight: FontWeight.w600, color: Color(0xFFF59E0B))),
+  );
+}
+
+// ── Shared card ────────────────────────────────────────────────────────────
+class _Card extends StatelessWidget {
+  const _Card({required this.child});
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    width: double.infinity,
+    padding: const EdgeInsets.all(20),
+    decoration: BoxDecoration(
+      color: Colors.white,
+      borderRadius: BorderRadius.circular(12),
+      boxShadow: const [BoxShadow(color: Color(0x140F172A), blurRadius: 10, offset: Offset(0, 4))],
+    ),
+    child: child,
   );
 }

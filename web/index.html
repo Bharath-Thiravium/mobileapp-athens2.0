@@ -41,6 +41,102 @@
     For more details:
     * https://docs.flutter.dev/platform-integration/web/initialization
   -->
+  <script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js"></script>
+  <script>
+    // Suppress willReadFrequently canvas warning
+    const _orig = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function(type, attrs) {
+      if (type === '2d') attrs = Object.assign({ willReadFrequently: true }, attrs || {});
+      return _orig.call(this, type, attrs);
+    };
+
+    // QR scanner: starts camera on a video element and calls window._athensQrResult(data) when found
+    window._athensStartQr = function(videoId, containerId) {
+      // Build a full-page overlay directly on document.body — no iframe sandbox
+      let overlay = document.getElementById('athens-qr-overlay');
+      if (overlay) overlay.remove();
+
+      overlay = document.createElement('div');
+      overlay.id = 'athens-qr-overlay';
+      overlay.style.cssText = 'position:fixed;top:0;left:0;width:100%;height:100%;background:#000;z-index:99999;display:flex;flex-direction:column;';
+
+      // Header bar
+      const header = document.createElement('div');
+      header.style.cssText = 'display:flex;align-items:center;padding:12px 16px;background:#111;color:#fff;font-family:sans-serif;';
+      const backBtn = document.createElement('button');
+      backBtn.textContent = '← Back';
+      backBtn.style.cssText = 'background:none;border:none;color:#fff;font-size:16px;cursor:pointer;margin-right:16px;';
+      backBtn.onclick = function() { window._athensStopQr(); if (window._athensQrCancel) window._athensQrCancel(); };
+      const title = document.createElement('span');
+      title.textContent = 'Scan QR Code';
+      title.style.cssText = 'font-size:18px;font-weight:600;';
+      header.appendChild(backBtn);
+      header.appendChild(title);
+
+      // Video element
+      const video = document.createElement('video');
+      video.id = videoId;
+      video.autoplay = true;
+      video.setAttribute('playsinline', 'true');
+      video.style.cssText = 'flex:1;width:100%;object-fit:cover;';
+
+      // Hint text
+      const hint = document.createElement('div');
+      hint.textContent = 'Align the QR code within the frame';
+      hint.style.cssText = 'color:#fff;text-align:center;padding:16px;font-family:sans-serif;font-size:14px;background:#111;';
+
+      overlay.appendChild(header);
+      overlay.appendChild(video);
+      overlay.appendChild(hint);
+      document.body.appendChild(overlay);
+
+      function startWithConstraints(constraints) {
+        return navigator.mediaDevices.getUserMedia({ video: constraints, audio: false })
+          .then(function(stream) {
+            video.srcObject = stream;
+            video.play();
+            window._athensQrStream = stream;
+
+            const canvas = document.createElement('canvas');
+            const ctx = canvas.getContext('2d', { willReadFrequently: true });
+            let scanned = false;
+
+            window._athensQrInterval = setInterval(function() {
+              if (scanned || video.videoWidth === 0) return;
+              canvas.width = video.videoWidth;
+              canvas.height = video.videoHeight;
+              ctx.drawImage(video, 0, 0);
+              const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+              const result = jsQR(imageData.data, canvas.width, canvas.height);
+              if (result && result.data) {
+                scanned = true;
+                clearInterval(window._athensQrInterval);
+                stream.getTracks().forEach(t => t.stop());
+                overlay.remove();
+                if (window._athensQrResult) window._athensQrResult(result.data);
+              }
+            }, 250);
+          });
+      }
+
+      startWithConstraints({ facingMode: 'environment' })
+        .catch(function() { return startWithConstraints(true); })
+        .catch(function(err) {
+          overlay.remove();
+          if (window._athensQrError) window._athensQrError('Camera error: ' + err.message);
+        });
+    };
+
+    window._athensStopQr = function() {
+      clearInterval(window._athensQrInterval);
+      if (window._athensQrStream) {
+        window._athensQrStream.getTracks().forEach(t => t.stop());
+        window._athensQrStream = null;
+      }
+      const overlay = document.getElementById('athens-qr-overlay');
+      if (overlay) overlay.remove();
+    };
+  </script>
   <script src="flutter_bootstrap.js" async></script>
 </body>
 </html>

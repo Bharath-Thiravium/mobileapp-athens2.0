@@ -325,8 +325,9 @@ class _State extends State<WorkforceScreen> {
         onChanged: (v) => setState(() => _empSearch = v),
       ),
       const SizedBox(height: 10),
-      Container(
-        padding: const EdgeInsets.all(14), decoration: _box(),
+      _boxWrap(
+        child: Padding(
+        padding: const EdgeInsets.all(14),
         child: filtered.isEmpty
             ? const Padding(padding: EdgeInsets.all(24), child: Text('No profiles found.', textAlign: TextAlign.center))
             : ListView.separated(
@@ -337,7 +338,6 @@ class _State extends State<WorkforceScreen> {
                   final e = filtered[i];
                   return ListTile(
                     dense: true,
-                    tileColor: Colors.white,
                     onTap: () => _showEmployeeDetails(e),
                     leading: CircleAvatar(child: Text(_initials(e))),
                     title: Text('${e['full_name'] ?? e['name'] ?? 'Employee'}'),
@@ -348,6 +348,7 @@ class _State extends State<WorkforceScreen> {
                     ]),
                   );
                 }),
+        ),
       ),
     ]);
   }
@@ -451,8 +452,9 @@ class _State extends State<WorkforceScreen> {
             ]),
           ),
         const SizedBox(height: 16),
-        Container(
-          padding: const EdgeInsets.all(14), decoration: _box(),
+        _boxWrap(
+          child: Padding(
+          padding: const EdgeInsets.all(14),
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             const Text('Attendance History (Last 30 Days)', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13)),
             const SizedBox(height: 10),
@@ -474,8 +476,9 @@ class _State extends State<WorkforceScreen> {
                       );
                     }),
           ]),
-        ),
+        )),
       ],
+
     ]);
   }
 
@@ -565,8 +568,9 @@ class _State extends State<WorkforceScreen> {
       const SizedBox(height: 14),
       _adminSelfPanel(),
       const SizedBox(height: 14),
-      Container(
-        padding: const EdgeInsets.all(14), decoration: _box(),
+      _boxWrap(
+        child: Padding(
+        padding: const EdgeInsets.all(14),
         child: loading
             ? const Center(child: CircularProgressIndicator())
             : records.isEmpty
@@ -602,7 +606,7 @@ class _State extends State<WorkforceScreen> {
                         ]),
                       );
                     }),
-      ),
+      )),
     ]);
   }
 
@@ -883,9 +887,11 @@ class _State extends State<WorkforceScreen> {
           )),
       ])),
       const SizedBox(height: 10),
-      Container(
+      _boxWrap(
+        child: ConstrainedBox(
         constraints: const BoxConstraints(minHeight: 88),
-        padding: const EdgeInsets.all(14), decoration: _box(),
+        child: Padding(
+        padding: const EdgeInsets.all(14),
         child: _leaveLoadError != null
             ? Center(child: Column(mainAxisSize: MainAxisSize.min, children: [
                 const Icon(Icons.error_outline, color: Color(0xFFDC2626)),
@@ -919,7 +925,7 @@ class _State extends State<WorkforceScreen> {
                         ]),
                       );
                     }),
-      ),
+        ))),
     ]);
   }
 
@@ -1175,8 +1181,9 @@ class _State extends State<WorkforceScreen> {
         onChanged: (v) => setState(() => _empSearch = v),
       ),
       const SizedBox(height: 10),
-      Container(
-        padding: const EdgeInsets.all(14), decoration: _box(),
+      _boxWrap(
+        child: Padding(
+        padding: const EdgeInsets.all(14),
         child: filtered.isEmpty
             ? const Padding(padding: EdgeInsets.all(24), child: Text('No employees found.', textAlign: TextAlign.center))
             : ListView.separated(
@@ -1187,18 +1194,31 @@ class _State extends State<WorkforceScreen> {
                   final e = filtered[i];
                   return ListTile(
                     dense: true,
-                    tileColor: Colors.white,
                     onTap: () => _showEmployeeDetails(e),
                     leading: CircleAvatar(child: Text(_initials(e))),
                     title: Text('${e['full_name'] ?? e['name'] ?? 'Employee'}', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
                     subtitle: Text('${e['employee_code'] ?? ''} • ${e['department_name'] ?? e['department'] ?? 'No department'} • ${e['designation_name'] ?? e['designation'] ?? 'No designation'}', style: const TextStyle(fontSize: 10)),
                     trailing: Row(mainAxisSize: MainAxisSize.min, children: [
                       _chip('${e['status'] ?? ''}'),
-                      IconButton(icon: const Icon(Icons.visibility_outlined, size: 17), onPressed: () => _showEmployeeDetails(e)),
-                      IconButton(icon: const Icon(Icons.edit_outlined, size: 17), onPressed: () => _showAddEmployeeDialog(employee: e)),
+                      PopupMenuButton<String>(
+                        iconSize: 18,
+                        onSelected: (action) {
+                          if (action == 'view')   _showEmployeeDetails(e);
+                          if (action == 'edit')   _showAddEmployeeDialog(employee: e);
+                          if (action == 'reset')  _resetEmployeePassword(e);
+                          if (action == 'delete') _deleteEmployee(e);
+                        },
+                        itemBuilder: (_) => const [
+                          PopupMenuItem(value: 'view',   child: Text('View')),
+                          PopupMenuItem(value: 'edit',   child: Text('Edit')),
+                          PopupMenuItem(value: 'reset',  child: Text('Reset Password')),
+                          PopupMenuItem(value: 'delete', child: Text('Delete', style: TextStyle(color: Colors.red))),
+                        ],
+                      ),
                     ]),
                   );
                 }),
+        ),
       ),
       ] else
         _pendingApprovalsTable(),
@@ -1669,10 +1689,15 @@ class _State extends State<WorkforceScreen> {
 
   // ── HELPERS ─────────────────────────────────────────────────────────────────
   BoxDecoration _box() => BoxDecoration(
-    color: Colors.white,
     borderRadius: BorderRadius.circular(12),
     border: Border.all(color: const Color(0xFFE2E8F0)),
     boxShadow: const [BoxShadow(color: Color(0x08000000), blurRadius: 4, offset: Offset(0, 2))],
+  );
+
+  Widget _boxWrap({required Widget child}) => Material(
+    color: Colors.white,
+    borderRadius: BorderRadius.circular(12),
+    child: DecoratedBox(decoration: _box(), child: child),
   );
 
   Widget _chip(String s) {
@@ -1742,6 +1767,98 @@ class _State extends State<WorkforceScreen> {
     if (lower.contains('absent'))     return Colors.red;
     if (lower.contains('checked_out') || lower.contains('checked out')) return Colors.blueGrey;
     return Colors.grey;
+  }
+
+  Future<void> _resetEmployeePassword(Map<String, dynamic> employee) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (_) => AlertDialog(
+        title: const Text('Reset Password'),
+        content: Text('Reset the password for ${employee['full_name'] ?? employee['name'] ?? 'this employee'}? A new temporary password will be downloaded.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: const Color(0xFF2563EB)),
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Reset'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    final api = context.read<AuthProvider>().api;
+    try {
+      final response = await api.post('/api/workforce/employees/${employee['id']}/reset-password/', body: {});
+      final creds = response is Map && response['credentials'] is Map
+          ? Map<String, dynamic>.from(response['credentials'] as Map)
+          : <String, dynamic>{};
+      final newPassword = creds['password'] as String?;
+      final username = creds['username'] as String?;
+      final email = creds['email'] as String? ?? '${employee['email'] ?? ''}';
+      final employeeCode = creds['employee_code'] as String? ?? '${employee['employee_code'] ?? employee['id'] ?? 'employee'}';
+      if (newPassword != null) {
+        downloadEmployeeCredentials(
+          employeeCode: employeeCode,
+          email: email,
+          username: username ?? employeeCode,
+          password: newPassword,
+        );
+      }
+      if (mounted) {
+        showDialog<void>(
+          context: context,
+          builder: (_) => AlertDialog(
+            title: const Row(children: [Icon(Icons.lock_reset, color: Color(0xFF2563EB)), SizedBox(width: 8), Text('Password Reset')]),
+            content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+              const Text('New temporary password:', style: TextStyle(fontSize: 12, color: Color(0xFF64748B))),
+              const SizedBox(height: 8),
+              if (newPassword != null) _credentialValue('Password', newPassword)
+              else const Text('Password reset successfully. Check email for new credentials.', style: TextStyle(fontSize: 12)),
+            ]),
+            actions: [
+              if (newPassword != null)
+                OutlinedButton.icon(
+                  onPressed: () => downloadEmployeeCredentials(
+                    employeeCode: employeeCode,
+                    email: email,
+                    username: username ?? employeeCode,
+                    password: newPassword,
+                  ),
+                  icon: const Icon(Icons.download_outlined, size: 16),
+                  label: const Text('Download'),
+                ),
+              FilledButton(onPressed: () => Navigator.pop(context), child: const Text('Done')),
+            ],
+          ),
+        );
+      }
+    } catch (e) { _snack(e.toString().replaceFirst('Exception: ', '')); }
+  }
+
+  Future<void> _deleteEmployee(Map<String, dynamic> employee) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (_) => AlertDialog(
+        title: const Text('Delete Employee'),
+        content: Text('Delete ${employee['full_name'] ?? employee['name'] ?? 'this employee'}? This cannot be undone.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Colors.red),
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    final api = context.read<AuthProvider>().api;
+    try {
+      await api.delete('/api/workforce/employees/${employee['id']}/');
+      await _loadEmployees(api);
+      if (mounted) setState(() {});
+      _snack('Employee deleted successfully.');
+    } catch (e) { _snack(e.toString().replaceFirst('Exception: ', '')); }
   }
 
   void _snack(String msg) {
